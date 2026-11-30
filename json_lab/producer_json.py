@@ -65,3 +65,6 @@ def run_producer(json_path=JSON_FILE, delay=0.2):
 
 if __name__ == "__main__":
     run_producer()
+
+
+###transactions_dirty.csv contains 6 distinct data quality issues across its 14 rows:Missing amount: Row 3 (3,101,,2024-01-01 10:01:10)Non-numeric ID: Row 4 (user_id = abc)Invalid/inconsistent timestamps: Row 6 (not-a-date), Row 11 (empty timestamp), and Row 12 (2024/01/01 10:10:00 slash format instead of YYYY-MM-DD)Non-numeric amount: Row 9 (amount = seven)Duplicate event: Row 2 (2,102,250.5,2024-01-01 10:00:20) appears twiceTruncated row (missing columns): Row 13 (13,109)In a realistic Kafka pipeline, the producer streams raw lines onto a dirty topic (or validates upfront), while the consumer validates schema, normalizes formats (like 2024/01/01 $\rightarrow$ 2024-01-01), deduplicates by transaction_id, and routes bad records to a Dead Letter Queue (transactions_csv_dlq) instead of crashing.
