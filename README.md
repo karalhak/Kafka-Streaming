@@ -55,6 +55,13 @@ This part builds directly on Part I and represents a more realistic streaming sc
 
 ---
 
+## Personal Notes
+- Why JSON is better than CSV for streaming: JSON is self-describing (every event carries its own field names and data types like integers and booleans rather than positional text strings), supports nested structures, and lets consumers tolerate optional or reordered fields without breaking positional column indexing.
+
+- What problems schema evolution introduces: Adding, renaming, or removing fields can break downstream consumers that hardcode required keys or strict types—requiring defensive parsing (.get() with defaults), version tags (schema_version), and Dead Letter Queues (DLQ) to isolate incompatible or malformed records without halting the stream.
+
+- Why Kafka is often used as a source of truth: Kafka stores events in an immutable, append-only, ordered log per partition with configurable retention and consumer offsets, allowing new services or fixed consumers to replay historical events from offset 0 and reconstruct state deterministically.
+
 ##  Requirements
 
 - Docker
