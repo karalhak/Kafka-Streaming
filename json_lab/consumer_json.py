@@ -1,19 +1,11 @@
-# Write your json consumer code here
-
 import json
 from kafka import KafkaConsumer, KafkaProducer
 
-RAW_TOPIC = "flights_json"
+RAW_TOPIC = "flights_json_v2"
 FILTERED_TOPIC = "flights_high_volume"
+DLQ_TOPIC = "flights_json_dlq"
 BOOTSTRAP_SERVERS = ["localhost:9092"]
-GROUP_ID = "json-clean-group"
-
-
-def safe_json_deserializer(raw_bytes):
-    try:
-        return json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        return {"_malformed": True, "_error": str(err), "_raw": str(raw_bytes)}
+GROUP_ID = "json-v2-group"
 
 
 def run_consumer(group_id=GROUP_ID, auto_offset_reset="earliest"):
@@ -23,47 +15,52 @@ def run_consumer(group_id=GROUP_ID, auto_offset_reset="earliest"):
         group_id=group_id,
         auto_offset_reset=auto_offset_reset,
         enable_auto_commit=True,
-        value_deserializer=safe_json_deserializer,
+        value_deserializer=lambda m: m.decode("utf-8", errors="replace"),
     )
 
-    derived_producer = KafkaProducer(
+    producer = KafkaProducer(
         bootstrap_servers=BOOTSTRAP_SERVERS,
         value_serializer=lambda v: json.dumps(v).encode("utf-8"),
     )
 
-    print(f"Listening on '{RAW_TOPIC}' (routing count >= 100 to '{FILTERED_TOPIC}')...")
+    print(f"Listening on '{RAW_TOPIC}' (high-volume -> '{FILTERED_TOPIC}', bad -> '{DLQ_TOPIC}')...")
 
     try:
         for message in consumer:
-            event = message.value
+            raw_str = message.value
+            try:
+                event = json.loads(raw_str)
+                if not isinstance(event, dict):
+                    raise ValueError("Payload is not a JSON object")
 
-            if not isinstance(event, dict) or event.get("_malformed"):
-                print(f"[Consumer][MALFORMED] offset={message.offset} | {event}")
-                continue
+                origin = event.get("origin_country")
+                dest = event.get("dest_country")
+                count = event.get("flight_count")
+                version = event.get("schema_version", 1)
+                is_us = event.get("is_us_route", "United States" in (str(origin), str(dest)))
 
-            origin = event.get("origin_country")
-            dest = event.get("dest_country")
-            count = event.get("flight_count")
-            year = event.get("year", "unknown")
+                if not origin or not dest or not isinstance(count, int) or count < 0:
+                    raise ValueError(f"Schema/value validation failed: {event}")
 
-            if origin is None or dest is None or not isinstance(count, int):
-                print(f"[Consumer][INVALID SCHEMA] offset={message.offset} | {event}")
-                continue
+                print(
+                    f"[Consumer][VALID v{version}] offset={message.offset} | "
+                    f"{origin} -> {dest} ({count} flights, us_route={is_us})"
+                )
 
-            print(
-                f"[Consumer] offset={message.offset} | "
-                f"{origin} -> {dest} ({count} flights, year={year})"
-            )
+                if count >= 100:
+                    producer.send(FILTERED_TOPIC, value=event)
+                    print(f"   ↳ Routed to '{FILTERED_TOPIC}'")
 
-            if count >= 100:
-                derived_producer.send(FILTERED_TOPIC, value=event)
-                print(f"   ↳ Routed to '{FILTERED_TOPIC}'")
+            except (json.JSONDecodeError, ValueError) as err:
+                dlq_event = {"offset": message.offset, "error": str(err), "raw": raw_str}
+                producer.send(DLQ_TOPIC, value=dlq_event)
+                print(f"[Consumer][DLQ] {dlq_event}")
 
     except KeyboardInterrupt:
-        print("\nStopping JSON consumer...")
+        print("\nStopping Phase 2 JSON consumer...")
     finally:
-        derived_producer.flush()
-        derived_producer.close()
+        producer.flush()
+        producer.close()
         consumer.close()
 
 
